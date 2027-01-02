@@ -12,8 +12,15 @@
 # download.docker.com are excluded below) you can add additional sites as needed. Please
 # use extremely granular URLs so as not to exclude more than we need to.
 
+# Links that fail are checked again after each of these delays (in seconds), because most failures
+# are just sites being briefly unavailable. Only the failed links are requested again, so that we're
+# nice to sites that may flag us for excessive requests. To skip the retries when running locally,
+# use: RETRY_DELAYS="" ./muffet.sh
+read -ra retry_delays <<< "${RETRY_DELAYS-10 60 300}"
+
 # when upgrading muffet, upload new binary here and rename so version is explicit in filename
-./2.11.5.muffet http://localhost:1313 \
+run_muffet() {
+  ./2.11.5.muffet "$@" \
   --buffer-size 50000 \
   --timeout 255 \
   --rate-limit 3 \
@@ -80,3 +87,55 @@
   --exclude "http[s]*://127.*" \
   --exclude "http[s]*://.*\.mp4" \
   --exclude "http[s]*://.*\.js"
+}
+
+# Check one link on a page again. Muffet's exit code isn't used, as it can be for another link on the
+# page: links with an invalid URL are always reported, even when they don't match --include.
+link_works() {
+  local page=$1 link=$2 pattern
+  pattern=$(sed 's/[][\.*^$+?(){}|]/\\&/g' <<< "$link") # muffet needs a regular expression
+  run_muffet "$page" --one-page-only --verbose --include "^$pattern\$" 2> /dev/null |
+    grep $'^\t2[0-9][0-9]\t' | cut -f3 | grep -qxF -- "$link"
+}
+
+output=$(run_muffet http://localhost:1313) && exit 0
+
+# muffet prints each page, followed by an indented "error<tab>link" line for each of its failed links
+failures=()
+while IFS= read -r line; do
+  case $line in
+    $'\t'*) failures+=("$page$line") ;;
+    *) page=$line ;;
+  esac
+done <<< "$output"
+
+# muffet failed without reporting any links, e.g. because the site isn't running
+[[ ${#failures[@]} -gt 0 ]] || exit 1
+
+for delay in "${retry_delays[@]}"; do
+  echo "${#failures[@]} failed link(s), checking again in $delay seconds" >&2
+  sleep "$delay"
+
+  still_failing=()
+  declare -A works=() # a link can be on many pages, but only needs to be checked once
+  for failure in "${failures[@]}"; do
+    IFS=$'\t' read -r page _ link <<< "$failure"
+    if [[ -z ${works[$link]} ]]; then
+      link_works "$page" "$link" && works[$link]=yes || works[$link]=no
+    fi
+    [[ ${works[$link]} == yes ]] || still_failing+=("$failure")
+  done
+
+  failures=("${still_failing[@]}")
+  [[ ${#failures[@]} -gt 0 ]] || exit 0
+done
+
+# print what's left in the same format as muffet
+last_page=
+for failure in "${failures[@]}"; do
+  IFS=$'\t' read -r page error link <<< "$failure"
+  [[ $page == "$last_page" ]] || echo "$page"
+  printf '\t%s\t%s\n' "$error" "$link"
+  last_page=$page
+done
+exit 1

@@ -156,12 +156,14 @@ We validate that all links on the docs site work (do not 404) using a tool calle
   
 It can take many minutes depending on your Internet connection. If Muffet returns no output, you have no broken links, congrats! 
 
+Links that fail are checked again after 10 seconds, 1 minute and 5 minutes, and only the ones that still fail are reported. To skip these retries, run: `docker exec cht-hugo sh -c "cd .github/scripts/; RETRY_DELAYS='' ./muffet.sh"`
+
 > [!NOTE] 
 > The `muffet.sh` script here is the identical script we run on GitHub. If you simply run `muffet http://localhost:1313` you will hit GitHub's rate limiting and get lots of [429's](https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429). Our script intentionally reduces concurrency and excludes some repetitive GitHub URLs.
 
 #### Example
 
-Note that you may see transient errors as shown here with lookup errors:
+Note that you may still see transient errors, if they last longer than the retries, as shown here with lookup errors:
 
 
 ```shell
